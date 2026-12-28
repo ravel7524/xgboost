@@ -267,14 +267,12 @@ class CSRArrayAdapterBatch : public detail::NoMetaInfo {
 
     auto indices = indices_;
     auto values = values_;
-    // Slice indices and values, stride remains unchanged since this is slicing by
-    // specific index.
-    auto offset = indices.strides[0] * begin_no_stride;
-
+    // Slice indices and values. The offset is the number of elements, the array interface
+    // applies the stride of each array during indexing.
     indices.shape[0] = end_no_stride - begin_no_stride;
     values.shape[0] = end_no_stride - begin_no_stride;
 
-    return Line{indices, values, idx, offset};
+    return Line{indices, values, idx, begin_no_stride};
   }
 };
 
@@ -348,13 +346,12 @@ class CSCArrayAdapterBatch : public detail::NoMetaInfo {
 
     auto indices = indices_;
     auto values = values_;
-    // Slice indices and values, stride remains unchanged since this is slicing by
-    // specific index.
-    auto offset = indices.strides[0] * begin_no_stride;
+    // Slice indices and values. The offset is the number of elements, the array interface
+    // applies the stride of each array during indexing.
     indices.shape[0] = end_no_stride - begin_no_stride;
     values.shape[0] = end_no_stride - begin_no_stride;
 
-    return Line{idx, indices, values, offset};
+    return Line{idx, indices, values, begin_no_stride};
   }
 };
 
@@ -380,7 +377,7 @@ class CSCArrayAdapter : public detail::SingleBatchDataIter<CSCArrayAdapterBatch>
   [[nodiscard]] std::size_t NumRows() const {
     return num_rows_ == 0 ? kAdapterUnknownSize : num_rows_;
   }
-  [[nodiscard]] std::size_t NumColumns() const { return indptr_.n - 1; }
+  [[nodiscard]] std::size_t NumColumns() const { return batch_.Size(); }
   [[nodiscard]] const CSCArrayAdapterBatch& Value() const override { return batch_; }
 };
 

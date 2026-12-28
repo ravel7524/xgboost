@@ -55,8 +55,8 @@ TEST(Adapter, CSRArrayAdapter) {
     auto indices_arr = ArrayInterfaceStr(MakeVec(indices.HostPointer(), indices.Size()));
     auto adapter =
         data::CSRArrayAdapter(StringView{indptr_arr.c_str(), indptr_arr.size()},
-                              StringView{values_arr.c_str(), values_arr.size()},
-                              StringView{indices_arr.c_str(), indices_arr.size()}, n_features);
+                              StringView{indices_arr.c_str(), indices_arr.size()},
+                              StringView{values_arr.c_str(), values_arr.size()}, n_features);
     auto batch = adapter.Value();
     ASSERT_EQ(batch.NumRows(), n_samples);
     ASSERT_EQ(batch.NumCols(), n_features);
@@ -196,5 +196,51 @@ TEST(Adapter, EmptyCategories) {
     EXPECT_THAT([&] { data::ColumnarAdapter{Json::Dump(dataframe)}; },
                 GMockThrow("Categorical feature must have at least one category."));
   }
+}
+
+TEST(Adapter, StridedSparse) {
+  Context ctx;
+  // The first column is the data, the second column should be skipped by the stride.
+  std::vector<bst_feature_t> indices{0, 9, 1, 9, 0, 9, 1, 9};
+  std::vector<float> values{1, -1, 2, -1, 3, -1, 4, -1};
+  std::vector<float> dense_values{1, 2, 3, 4};
+  std::vector<std::size_t> indptr{0, 2, 4};
+
+  auto strided = [&](auto const &data) {
+    auto view = linalg::MakeTensorView(&ctx, common::Span{data}, data.size() / 2, 2);
+    return ArrayInterfaceStr(view.Slice(linalg::All(), 0));
+  };
+  auto indptr_str = ArrayInterfaceStr(linalg::MakeVec(indptr.data(), indptr.size()));
+  auto indices_str = strided(indices);
+
+  // The strides of the indices and the values can be different.
+  for (auto const &values_str : {strided(values), ArrayInterfaceStr(linalg::MakeVec(
+                                                      dense_values.data(), dense_values.size()))}) {
+    data::CSRArrayAdapter csr{indptr_str, indices_str, values_str, 2};
+    data::CSCArrayAdapter csc{indptr_str, indices_str, values_str, 2};
+    for (std::size_t i = 0; i < 2; ++i) {
+      auto row = csr.Value().GetLine(i);
+      auto col = csc.Value().GetLine(i);
+      ASSERT_EQ(row.Size(), 2);
+      ASSERT_EQ(col.Size(), 2);
+      for (std::size_t j = 0; j < 2; ++j) {
+        ASSERT_EQ(row.GetElement(j).column_idx, j);
+        ASSERT_EQ(row.GetElement(j).value, dense_values[i * 2 + j]);
+        ASSERT_EQ(col.GetElement(j).row_idx, j);
+        ASSERT_EQ(col.GetElement(j).value, dense_values[i * 2 + j]);
+      }
+    }
+  }
+}
+
+TEST(Adapter, EmptyCSC) {
+  std::vector<std::size_t> indptr;
+  std::vector<bst_feature_t> indices;
+  std::vector<float> values;
+  auto make = [](auto const &data) {
+    return ArrayInterfaceStr(linalg::MakeVec(data.data(), data.size()));
+  };
+  data::CSCArrayAdapter adapter{make(indptr), make(indices), make(values), 0};
+  ASSERT_EQ(adapter.NumColumns(), 0);
 }
 }  // namespace xgboost

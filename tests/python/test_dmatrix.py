@@ -358,6 +358,31 @@ class TestDMatrix:
         bst = xgb.train(param, dtrain, 5, evals=watchlist)
         bst.predict(dtrain)
 
+    @pytest.mark.parametrize("fmt", ["csr", "csc"])
+    @pytest.mark.parametrize("strided_values", [True, False])
+    def test_sparse_strided(self, fmt: str, strided_values: bool) -> None:
+        X = rand(128, 16, density=0.3, format=fmt, dtype=np.float32, random_state=1)
+
+        def make_strided(array: np.ndarray) -> np.ndarray:
+            result = np.zeros(array.size * 2, dtype=array.dtype)
+            result[::2] = array
+            return result[::2]
+
+        strided = X.copy()
+        strided.indices = make_strided(X.indices)
+        if strided_values:
+            strided.data = make_strided(X.data)
+        assert not strided.indices.flags.c_contiguous
+
+        Xy = xgb.DMatrix(X, label=np.arange(X.shape[0]))
+        assert predictor_equal(xgb.DMatrix(strided), Xy)
+
+        if fmt == "csr":
+            booster = xgb.train({"max_depth": 3}, Xy, num_boost_round=2)
+            np.testing.assert_array_equal(
+                booster.inplace_predict(strided), booster.inplace_predict(X)
+            )
+
     def test_unknown_data(self):
         class Data:
             pass
