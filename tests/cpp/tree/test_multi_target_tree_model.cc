@@ -10,8 +10,10 @@
 #include <xgboost/multi_target_tree_model.h>
 #include <xgboost/tree_model.h>  // for RegTree
 
+#include <limits>   // for numeric_limits
 #include <memory>   // for unique_ptr
 #include <numeric>  // for iota
+#include <string>   // for string
 
 #include "../../../src/tree/tree_view.h"
 
@@ -107,6 +109,48 @@ TEST(MultiTargetTree, JsonIO) {
   Json jtree2{Object{}};
   loaded1.SaveModel(&jtree2);
   ASSERT_EQ(Json::Dump(jtree1), Json::Dump(jtree2));
+}
+
+TEST(MultiTargetTree, LoadInvalid) {
+  auto tree = MakeMtTreeForTest(3);
+  ASSERT_EQ(tree->NumNodes(), 3);
+
+  auto check = [&](std::string const& name, auto&& fn) {
+    Json jtree{Object{}};
+    tree->SaveModel(&jtree);
+    fn(&jtree);
+    RegTree loaded;
+    ASSERT_THROW(loaded.LoadModel(jtree), dmlc::Error) << name;
+  };
+  auto check_nidx = [&](std::string const& name, bst_node_t nidx, bst_node_t value) {
+    check(name, [&](Json* p) { get<I32Array>((*p)[name])[nidx] = value; });
+  };
+  auto constexpr kMax = std::numeric_limits<bst_node_t>::max();
+  for (auto value : {-1, 3, kMax}) {
+    check_nidx("parents", 1, value);
+  }
+  for (auto value : {-2, 3, kMax, 0, 2}) {
+    check_nidx("left_children", 0, value);
+  }
+  for (auto value : {-1, 3, kMax, 0, 1}) {
+    check_nidx("right_children", 0, value);
+  }
+  // The right child of a leaf is the index of the leaf weight. There are 2 leaves.
+  for (auto value : {-1, 2, kMax}) {
+    check_nidx("right_children", 1, value);
+  }
+
+  for (std::string name :
+       {"base_weights", "leaf_weights", "split_conditions", "loss_changes", "sum_hessian"}) {
+    check(name, [&](Json* p) { get<F32Array>((*p)[name]).pop_back(); });
+  }
+  for (std::string name : {"left_children", "right_children", "parents", "split_indices"}) {
+    check(name, [&](Json* p) { get<I32Array>((*p)[name]).pop_back(); });
+  }
+  check("default_left", [&](Json* p) { get<U8Array>((*p)["default_left"]).pop_back(); });
+  for (std::string name : {"leaf_weights", "left_children", "sum_hessian"}) {
+    check("no " + name, [&](Json* p) { get<Object>(*p).erase(name); });
+  }
 }
 
 namespace {

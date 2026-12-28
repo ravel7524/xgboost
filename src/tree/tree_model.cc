@@ -1006,6 +1006,10 @@ void RegTree::LoadCategoricalSplit(Json const& in) {
 
   auto split_type = get<U8ArrayT<typed>>(in["split_type"]);
   bst_node_t n_nodes = split_type.size();
+  CHECK_EQ(n_nodes, param_.num_nodes);
+  CHECK_EQ(categories_segments.size(), categories_nodes.size());
+  CHECK_EQ(categories_sizes.size(), categories_nodes.size());
+  std::int64_t const n_categories = categories.size();
   std::size_t cnt = 0;
   bst_node_t last_cat_node = -1;
   if (!categories_nodes.empty()) {
@@ -1024,13 +1028,17 @@ void RegTree::LoadCategoricalSplit(Json const& in) {
     h_split_types[nidx] = static_cast<FeatureType>(GetElem<Integer>(split_type, nidx));
     if (nidx == last_cat_node) {
       auto j_begin = GetElem<Integer>(categories_segments, cnt);
-      auto j_end = GetElem<Integer>(categories_sizes, cnt) + j_begin;
+      auto size_in = GetElem<Integer>(categories_sizes, cnt);
+      CHECK(j_begin >= 0 && j_begin < n_categories && size_in > 0 &&
+            size_in <= n_categories - j_begin)
+          << "Invalid model: node " << nidx << " has an invalid range of categories.";
+      auto j_end = j_begin + size_in;
       bst_cat_t max_cat{std::numeric_limits<bst_cat_t>::min()};
-      CHECK_GT(j_end - j_begin, 0) << nidx;
 
       for (auto j = j_begin; j < j_end; ++j) {
         auto const& category = GetElem<Integer>(categories, j);
         auto cat = common::AsCat(category);
+        CHECK(!common::InvalidCat(cat)) << "Invalid model: node " << nidx << ", category " << cat;
         max_cat = std::max(max_cat, cat);
       }
       // Have at least 1 category in split.
@@ -1057,6 +1065,8 @@ void RegTree::LoadCategoricalSplit(Json const& in) {
         last_cat_node = GetElem<Integer>(categories_nodes, cnt);
       }
     } else {
+      CHECK(h_split_types[nidx] != FeatureType::kCategorical)
+          << "Invalid model: node " << nidx << " has no category.";
       h_split_categories_segments[nidx].beg = categories.size();
       h_split_categories_segments[nidx].size = 0;
     }
@@ -1214,9 +1224,13 @@ void RegTree::LoadModel(Json const& in) {
   auto& self = *this;
   for (auto nid = 1; nid < param_.num_nodes; ++nid) {
     auto parent = self[nid].Parent();
-    CHECK_NE(parent, RegTree::kInvalidNodeId);
+    CHECK_LT(parent, param_.num_nodes) << "Invalid model: invalid parent of node " << nid << ".";
     self[nid].SetParent(self[nid].Parent(), self[parent].LeftChild() == nid);
   }
+  CheckChildren(
+      param_.num_nodes, [&](auto nidx) { return !self[nidx].IsLeaf() && !self[nidx].IsDeleted(); },
+      [&](auto nidx) { return self[nidx].LeftChild(); },
+      [&](auto nidx) { return self[nidx].RightChild(); });
   CHECK_EQ(static_cast<bst_node_t>(deleted_nodes_.size()), param_.num_deleted);
   CHECK_EQ(this->split_categories_segments_.Size(), param_.num_nodes);
 }

@@ -8,7 +8,9 @@
 #include <type_traits>  // for enable_if_t, is_same_v, conditional_t
 #include <vector>       // for vector
 
-#include "xgboost/json.h"  // for Json
+#include "xgboost/base.h"     // for bst_node_t
+#include "xgboost/json.h"     // for Json
+#include "xgboost/logging.h"  // for CHECK
 
 namespace xgboost {
 template <bool typed>
@@ -61,6 +63,28 @@ inline std::string const kParent{"parents"};
 inline std::string const kLeft{"left_children"};
 inline std::string const kRight{"right_children"};
 }  // namespace tree_field
+
+/**
+ * @brief Check the children of all split nodes in a loaded model.
+ *
+ * A child must be a valid node, and a node can have only one parent. Otherwise, walking down the
+ * tree can read out of bounds or never reach a leaf.
+ */
+template <typename IsSplit, typename Left, typename Right>
+void CheckChildren(bst_node_t n_nodes, IsSplit&& is_split, Left&& left, Right&& right) {
+  std::vector<bool> visited(n_nodes, false);
+  visited.at(0) = true;  // The root is not a child.
+  for (bst_node_t nidx = 0; nidx < n_nodes; ++nidx) {
+    if (!is_split(nidx)) {
+      continue;
+    }
+    for (bst_node_t child : {left(nidx), right(nidx)}) {
+      CHECK(child >= 0 && child < n_nodes && !visited[child])
+          << "Invalid model: node " << nidx << " has an invalid child " << child << ".";
+      visited[child] = true;
+    }
+  }
+}
 
 constexpr float DftBadValue() { return std::numeric_limits<float>::denorm_min(); }
 }  // namespace xgboost

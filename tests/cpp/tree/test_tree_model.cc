@@ -7,6 +7,7 @@
 #include <limits>  // for numeric_limits
 #include <stack>   // for stack
 #include <string>  // for string
+#include <vector>  // for vector
 
 #include "../../../src/common/bitfield.h"
 #include "../../../src/common/categorical.h"
@@ -437,5 +438,67 @@ TEST(Tree, JsonIO) {
   ASSERT_EQ(loaded_tree[1].LeftChild(), -1);
   ASSERT_EQ(loaded_tree[1].RightChild(), -1);
   ASSERT_TRUE(tree.Equal(loaded_tree));
+}
+
+TEST(Tree, LoadInvalidNodeIndex) {
+  RegTree tree;
+  tree.Expand({{0, 0, 0.0f, false}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, 0.0f});
+  tree.Expand({{1, 0, 0.0f, false}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, 0.0f});
+  ASSERT_EQ(tree.NumNodes(), 5);
+
+  auto check = [&](std::string const& name, bst_node_t value) {
+    Json j_tree{Object{}};
+    tree.SaveModel(&j_tree);
+    get<I32Array>(j_tree[name])[1] = value;
+    RegTree loaded;
+    ASSERT_THROW(loaded.LoadModel(j_tree), dmlc::Error) << name << ": " << value;
+  };
+  auto constexpr kMax = std::numeric_limits<bst_node_t>::max();
+  for (auto value : {-1, 5, kMax}) {
+    check("parents", value);
+  }
+  for (auto name : {"left_children", "right_children"}) {
+    // Out of range, the root, the node itself, and a node that has a different parent.
+    for (auto value : {-2, 5, kMax, 0, 1, 2}) {
+      check(name, value);
+    }
+  }
+  check("right_children", -1);
+}
+
+TEST(Tree, LoadInvalidCategories) {
+  RegTree tree;
+  std::vector<std::uint32_t> split_cats(LBitField32::ComputeStorageSize(4));
+  LBitField32 bitset{split_cats};
+  bitset.Set(1);
+  bitset.Set(3);
+  tree.Expand({{0, 0, 0.0f, true, split_cats}, {1.0, 2.0}, {2.0, 3.0}, {3.0, 4.0}, 11.0});
+
+  auto check = [&](std::string const& name, auto&& fn) {
+    Json j_tree{Object{}};
+    tree.SaveModel(&j_tree);
+    fn(&j_tree[name]);
+    RegTree loaded;
+    ASSERT_THROW(loaded.LoadModel(j_tree), dmlc::Error) << name;
+  };
+  for (std::int64_t value : {std::int64_t{-1}, std::int64_t{1}, std::int64_t{2},
+                             std::numeric_limits<std::int64_t>::max()}) {
+    check("categories_segments", [&](Json* p) { get<I64Array>(*p)[0] = value; });
+  }
+  for (std::int64_t value : {std::int64_t{-1}, std::int64_t{0}, std::int64_t{3},
+                             std::numeric_limits<std::int64_t>::max()}) {
+    check("categories_sizes", [&](Json* p) { get<I64Array>(*p)[0] = value; });
+  }
+  for (bst_cat_t value : {-1, common::OutOfRangeCat(), std::numeric_limits<bst_cat_t>::max()}) {
+    check("categories", [&](Json* p) { get<I32Array>(*p)[0] = value; });
+  }
+  // The categorical split is not in the list of categorical nodes.
+  check("categories_nodes", [&](Json* p) { get<I32Array>(*p)[0] = 1; });
+  // Inconsistent sizes.
+  check("categories_segments", [&](Json* p) { get<I64Array>(*p).clear(); });
+  check("categories_sizes", [&](Json* p) { get<I64Array>(*p).clear(); });
+  check("categories", [&](Json* p) { get<I32Array>(*p).clear(); });
+  check("categories_nodes", [&](Json* p) { get<I32Array>(*p).clear(); });
+  check("split_type", [&](Json* p) { get<U8Array>(*p).pop_back(); });
 }
 }  // namespace xgboost

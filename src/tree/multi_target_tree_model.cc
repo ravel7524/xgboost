@@ -269,7 +269,7 @@ void LoadModelImpl(Json const& in, HostDeviceVector<float>* p_weights,
   namespace tf = tree_field;
 
   auto get_float = [&](std::string_view name, HostDeviceVector<float>* p_out) {
-    auto& values = get<FloatArrayT<typed>>(get<Object const>(in).find(name)->second);
+    auto& values = get<FloatArrayT<typed>>(in[std::string{name}]);
     auto& out = *p_out;
     out.Resize(values.size());
     auto& h_out = out.HostVector();
@@ -282,7 +282,7 @@ void LoadModelImpl(Json const& in, HostDeviceVector<float>* p_weights,
   get_float(tf::kSplitCond, p_conds);
 
   auto get_nidx = [&](std::string_view name, HostDeviceVector<bst_node_t>* p_nidx) {
-    auto& nidx = get<I32ArrayT<typed>>(get<Object const>(in).find(name)->second);
+    auto& nidx = get<I32ArrayT<typed>>(in[std::string{name}]);
     auto& out_nidx = p_nidx->HostVector();
     out_nidx.resize(nidx.size());
     for (std::size_t i = 0; i < nidx.size(); ++i) {
@@ -333,6 +333,34 @@ void MultiTargetTree::LoadModel(Json const& in) {
                                 &split_conds_, &split_index_, &default_left_, &loss_chg_,
                                 &sum_hess_);
   }
+
+  // Validate the model.
+  auto const n_nodes = param_->num_nodes;
+  CHECK_GE(n_nodes, 1);
+  for (auto size :
+       {left_.Size(), right_.Size(), parent_.Size(), split_index_.Size(), default_left_.Size(),
+        split_conds_.Size(), loss_chg_.Size(), sum_hess_.Size()}) {
+    CHECK_EQ(size, n_nodes);
+  }
+  CHECK_EQ(weights_.Size() % n_nodes, 0);
+  CHECK_EQ(leaf_weights_.Size() % this->NumTargets(), 0);
+  auto const n_leaves = static_cast<bst_node_t>(this->NumLeaves());
+  auto const& h_right = right_.ConstHostVector();
+  auto const& h_parent = parent_.ConstHostVector();
+  for (bst_node_t nidx = 0; nidx < n_nodes; ++nidx) {
+    if (nidx != RegTree::kRoot) {
+      CHECK(h_parent[nidx] >= 0 && h_parent[nidx] < n_nodes)
+          << "Invalid model: invalid parent of node " << nidx << ".";
+    }
+    if (this->IsLeaf(nidx)) {
+      CHECK(h_right[nidx] >= 0 && h_right[nidx] < n_leaves)
+          << "Invalid model: invalid leaf index of node " << nidx << ".";
+    }
+  }
+  CheckChildren(
+      n_nodes, [&](auto nidx) { return !this->IsLeaf(nidx); },
+      [&](auto nidx) { return this->LeftChild(nidx); },
+      [&](auto nidx) { return this->RightChild(nidx); });
 }
 
 void MultiTargetTree::SaveModel(Json* p_out) const {
