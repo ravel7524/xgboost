@@ -5,7 +5,7 @@
 #include <xgboost/data.h>  // for BatchIterator, BatchSet, DMatrix, BatchParam
 
 #include <algorithm>  // for sort, unique
-#include <cmath>      // for isnan
+#include <cmath>      // for isnan, nextafter
 #include <cstddef>    // for size_t
 #include <limits>     // for numeric_limits
 #include <memory>     // for shared_ptr, __shared_ptr_access, unique_ptr
@@ -216,4 +216,40 @@ INSTANTIATE_TEST_SUITE_P(GHistIndexMatrix, GHistIndexMatrixTest,
                                          std::make_tuple(.6f, .4)));  // dense columns
 
 #endif  // defined(XGBOOST_USE_CUDA)
+
+TEST(GradientIndex, SearchBin) {
+  Context ctx;
+  bst_feature_t constexpr kCols = 16;
+  auto p_fmat = RandomDataGenerator{2048, kCols, 0.0}.Seed(7).GenerateDMatrix();
+  auto constexpr kInf = std::numeric_limits<float>::infinity();
+  auto constexpr kNaN = std::numeric_limits<float>::quiet_NaN();
+
+  for (bst_bin_t max_bin : {2, 3, 7, 16, 255, 256}) {
+    GHistIndexMatrix gidx{&ctx, p_fmat.get(), max_bin, 0.8, false, {}};
+    auto const &ptrs = gidx.cut.Ptrs();
+    auto const &cuts = gidx.cut.Values();
+    auto check = [&](float value, bst_feature_t fidx) {
+      ASSERT_EQ(GHistIndexMatrix::SearchBin(value, fidx, ptrs.data(), cuts.data()),
+                gidx.cut.SearchBin(value, fidx));
+    };
+    for (bst_feature_t fidx = 0; fidx < kCols; ++fidx) {
+      for (auto value : {-kInf, kInf, kNaN, 0.0f}) {
+        check(value, fidx);
+      }
+      for (auto i = ptrs[fidx]; i < ptrs[fidx + 1]; ++i) {
+        check(cuts[i], fidx);
+        check(std::nextafter(cuts[i], -kInf), fidx);
+        check(std::nextafter(cuts[i], kInf), fidx);
+      }
+    }
+    for (auto const &page : p_fmat->GetBatches<SparsePage>()) {
+      auto view = page.GetView();
+      for (std::size_t i = 0; i < view.Size(); ++i) {
+        for (auto const &e : view[i]) {
+          ASSERT_EQ(gidx.index[i * kCols + e.index], gidx.cut.SearchBin(e));
+        }
+      }
+    }
+  }
+}
 }  // namespace xgboost::data

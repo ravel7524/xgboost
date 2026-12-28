@@ -5,7 +5,7 @@
 #ifndef XGBOOST_DATA_GRADIENT_INDEX_H_
 #define XGBOOST_DATA_GRADIENT_INDEX_H_
 
-#include <algorithm>  // for min
+#include <algorithm>  // for min, any_of
 #include <atomic>     // for atomic
 #include <cstddef>    // for size_t
 #include <cstdint>    // for uint32_t
@@ -71,13 +71,14 @@ class GHistIndexMatrix {
     BinIdxType* index_data = index_data_span.data();
     auto const& ptrs = cut.Ptrs();
     auto const& values = cut.Values();
+    bool const has_cat = std::any_of(ft.cbegin(), ft.cend(), common::IsCatOp{});
     std::atomic<bool> valid{true};
     common::ParallelFor(
         batch_size, batch_threads, common::WithWorker([&](size_t i, common::Worker worker) {
           auto line = batch.GetLine(i);
           size_t ibegin = row_ptr[rbegin + i];  // index of first entry for current block
           size_t k = 0;
-          auto tid = worker.Id();
+          auto* tloc_hit = hit_count_tloc_.data() + worker.Id() * nbins;
           for (size_t j = 0; j < line.Size(); ++j) {
             data::COOTuple elem = line.GetElement(j);
             if (is_valid(elem)) {
@@ -85,13 +86,13 @@ class GHistIndexMatrix {
                 valid = false;
               }
               bst_bin_t bin_idx{-1};
-              if (common::IsCat(ft, elem.column_idx)) {
+              if (has_cat && common::IsCat(ft, elem.column_idx)) {
                 bin_idx = cut.SearchCatBin(elem.value, elem.column_idx, ptrs, values);
               } else {
-                bin_idx = cut.SearchBin(elem.value, elem.column_idx, ptrs, values);
+                bin_idx = SearchBin(elem.value, elem.column_idx, ptrs.data(), values.data());
               }
               index_data[ibegin + k] = get_offset(bin_idx, j);
-              ++hit_count_tloc_[tid * nbins + bin_idx];
+              ++tloc_hit[bin_idx];
               ++k;
             }
           }
@@ -198,6 +199,29 @@ class GHistIndexMatrix {
                    common::HistogramCuts cuts, bst_bin_t max_bins_per_feat, bool is_dense,
                    double sparse_thresh);
   GHistIndexMatrix();  // also for ext mem, empty ctor so that we can read the cache back.
+
+  /**
+   * @brief Branchless version of @ref common::HistogramCuts::SearchBin.
+   *
+   *   It returns the same bin for all inputs including NaN. The feature must have at least
+   *   one cut, which is guaranteed by the sketching process.
+   */
+  [[nodiscard]] static bst_bin_t SearchBin(float value, bst_feature_t fidx,
+                                           std::uint32_t const* ptrs, float const* values) {
+    std::size_t pos = ptrs[fidx];
+    std::size_t const end = ptrs[fidx + 1];
+    std::size_t n = end - pos;
+    while (n > 1) {
+      auto const half = n / 2;
+      pos += (value < values[pos + half]) ? 0 : half;
+      n -= half;
+    }
+    // Move to the upper bound, values greater than the last cut stay in the last bin.
+    if (pos + 1 < end && !(value < values[pos])) {
+      ++pos;
+    }
+    return static_cast<bst_bin_t>(pos);
+  }
 
   /**
    * @brief Push a single batch into the gradient index.
