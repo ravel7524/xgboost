@@ -34,7 +34,7 @@ class JsonReader {
     size_t Pos() const { return pos_; }
 
     void Forward() { pos_++; }
-    void Forward(uint32_t n) { pos_ += n; }
+    void Forward(std::size_t n) { pos_ += n; }
   } cursor_;
 
   StringView raw_str_;
@@ -190,8 +190,21 @@ inline T ToBigEndian(T v) {
 class UBJReader : public JsonReader {
   Json Parse();
 
+  // Number of bytes that have not been consumed yet.
+  [[nodiscard]] std::size_t Remaining() const { return raw_str_.size() - cursor_.Pos(); }
+
+  // The input must have at least `elem_size` bytes for each of the `n` elements.
+  void CheckLength(std::int64_t n, std::size_t elem_size) const {
+    if (n < 0 || static_cast<std::uint64_t>(n) > this->Remaining() / elem_size) {
+      Error("Invalid length: " + std::to_string(n));
+    }
+  }
+
   template <typename T>
   T ReadStream() {
+    if (XGBOOST_EXPECT(this->Remaining() < sizeof(T), false)) {
+      Error("Unexpected end of input");
+    }
     auto ptr = this->raw_str_.c_str() + cursor_.Pos();
     T v{0};
     std::memcpy(&v, ptr, sizeof(v));
@@ -208,6 +221,7 @@ class UBJReader : public JsonReader {
 
   template <typename TypedArray>
   auto ParseTypedArray(std::int64_t n) {
+    this->CheckLength(n, sizeof(typename TypedArray::value_type));
     TypedArray results{static_cast<size_t>(n)};
     for (int64_t i = 0; i < n; ++i) {
       auto v = this->ReadPrimitive<typename TypedArray::value_type>();

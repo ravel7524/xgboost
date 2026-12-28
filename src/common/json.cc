@@ -414,6 +414,13 @@ void JsonReader::Error(std::string msg) const {
       portion += "\\n";
     } else if (c == '\0') {
       portion += "\\0";
+    } else if (c < 0x20 || c > 0x7e) {
+      // Binary input, or part of a multi-byte character. The message must be valid UTF-8.
+      constexpr char kHex[] = "0123456789abcdef";
+      auto byte = static_cast<std::uint8_t>(c);
+      portion += "\\x";
+      portion += kHex[byte >> 4];
+      portion += kHex[byte & 0xf];
     } else {
       portion += c;
     }
@@ -824,8 +831,7 @@ Json UBJReader::ParseArray() {
       case 'L':
         return ParseTypedArray<I64Array>(n);
       default:
-        LOG(FATAL) << "`" + std::string{static_cast<char>(type)} +  // NOLINT
-                          "` is not supported for typed array.";
+        Error("Unsupported type for typed array: " + std::to_string(type));
     }
   }
   std::vector<Json> results;
@@ -833,6 +839,7 @@ Json UBJReader::ParseArray() {
     GetNextChar();
     GetConsecutiveChar('L');
     auto n = this->ReadPrimitive<int64_t>();
+    this->CheckLength(n, 1);  // each element has at least a marker
     results.resize(n);
     for (int64_t i = 0; i < n; ++i) {
       results[i] = Parse();
@@ -852,6 +859,7 @@ std::string UBJReader::DecodeStr() {
   // only L is supported right now.
   GetConsecutiveChar('L');
   auto bsize = this->ReadPrimitive<int64_t>();
+  this->CheckLength(bsize, 1);
 
   std::string str;
   str.resize(bsize);
@@ -876,18 +884,16 @@ Json UBJReader::ParseObject() {
 }
 
 Json UBJReader::Load() {
+  if (raw_str_.empty()) {
+    return {};
+  }
   Json result = Parse();
   return result;
 }
 
 Json UBJReader::Parse() {
   while (true) {
-    auto c = PeekNextChar();
-    if (c == -1) {
-      break;
-    }
-
-    GetNextChar();
+    auto c = this->ReadStream<Char>();
     switch (c) {
       case '{':
         return ParseObject();
@@ -946,7 +952,6 @@ Json UBJReader::Parse() {
         Error("Unknown construct");
     }
   }
-  return {};
 }
 
 namespace {

@@ -3,7 +3,8 @@
  */
 #include <gtest/gtest.h>
 
-#include <cstdlib>  // for strtof
+#include <algorithm>  // for all_of
+#include <cstdlib>    // for strtof
 #include <fstream>
 #include <limits>  // for numeric_limits
 #include <map>
@@ -773,6 +774,74 @@ TEST(UBJson, Basic) {
     loaded = Json::Load(StringView{out.data(), out.size()}, std::ios::binary);
     ASSERT_EQ(boolean, loaded);
   }
+}
+
+namespace {
+void CheckInvalidUBJson(StringView data) {
+  try {
+    Json::Load(data, std::ios::binary);
+    FAIL() << "Expecting an error.";
+  } catch (dmlc::Error const& e) {
+    // The input is binary, it must not be copied into the message as it is.
+    std::string msg = e.what();
+    ASSERT_TRUE(std::all_of(msg.cbegin(), msg.cend(), [](char c) {
+      return static_cast<unsigned char>(c) < 0x80;
+    })) << msg;
+  }
+}
+}  // namespace
+
+TEST(UBJson, Truncated) {
+  Json doc{Object{}};
+  doc["string"] = String{"foo"};
+  doc["number"] = Number{3.14f};
+  doc["integer"] = Integer{std::numeric_limits<std::int64_t>::max()};
+  doc["boolean"] = Boolean{true};
+  doc["array"] = Array{std::vector<Json>{Json{Integer{1}}, Json{String{"bar"}}}};
+  doc["f32"] = F32Array{4};
+  doc["u8"] = U8Array{4};
+  doc["i64"] = I64Array{4};
+
+  std::vector<char> full;
+  Json::Dump(doc, &full, std::ios::binary);
+  ASSERT_EQ(Json::Load(StringView{full.data(), full.size()}, std::ios::binary), doc);
+
+  for (std::size_t n = 1; n < full.size(); ++n) {
+    // Copy to make sure reading out of bounds is visible to the address sanitizer.
+    std::vector<char> data(full.cbegin(), full.cbegin() + n);
+    SCOPED_TRACE("size: " + std::to_string(n));
+    CheckInvalidUBJson(StringView{data.data(), data.size()});
+  }
+  // Empty input is null, same as the text format.
+  ASSERT_TRUE(IsA<Null>(Json::Load(StringView{full.data(), 0}, std::ios::binary)));
+}
+
+TEST(UBJson, InvalidLength) {
+  // String, key of an object, array with length, and typed arrays.
+  for (std::string prefix :
+       {"SL", "{L", "[#L", "[$d#L", "[$D#L", "[$i#L", "[$U#L", "[$I#L", "[$l#L", "[$L#L"}) {
+    // There are 8 bytes after the length.
+    for (std::int64_t n :
+         {std::int64_t{-1}, std::int64_t{9}, std::int64_t{1} << 62,
+          std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()}) {
+      auto length = ToBigEndian(n);
+      std::string data = prefix;
+      data.append(reinterpret_cast<char const*>(&length), sizeof(length));
+      data.append(8, 'Z');
+      SCOPED_TRACE(prefix + ", n: " + std::to_string(n));
+      CheckInvalidUBJson(StringView{data});
+    }
+  }
+}
+
+TEST(UBJson, InvalidArray) {
+  // Not terminated, or with an unknown marker. 0xff must not be confused with the end of input.
+  for (std::string data : {"[", "[Z", "[[]", "[\xff]", "\xff", "[$\xff#Lxxxxxxxx"}) {
+    SCOPED_TRACE(data);
+    CheckInvalidUBJson(StringView{data});
+  }
+  auto arr = Json::Load(StringView{"[ZT]"}, std::ios::binary);
+  ASSERT_EQ(get<Array const>(arr).size(), 2);
 }
 
 TEST(Json, TypeCheck) {
