@@ -118,25 +118,6 @@ class JsonReader {
 };
 
 class JsonWriter {
-  template <typename T, std::enable_if_t<!std::is_same_v<Json, T>>* = nullptr>
-  void Save(T const& v) {
-    this->Save(Json{v});
-  }
-  template <typename Array, typename Fn>
-  void WriteArray(Array const* arr, Fn&& fn) {
-    stream_->emplace_back('[');
-    auto const& vec = arr->GetArray();
-    size_t size = vec.size();
-    for (size_t i = 0; i < size; ++i) {
-      auto const& value = vec[i];
-      this->Save(fn(value));
-      if (i != size - 1) {
-        stream_->emplace_back(',');
-      }
-    }
-    stream_->emplace_back(']');
-  }
-
  protected:
   std::vector<char>* stream_;
 

@@ -30,15 +30,42 @@ namespace xgboost {
 void JsonWriter::Save(Json json) { json.Ptr()->Save(this); }
 
 void JsonWriter::Visit(JsonArray const* arr) {
-  this->WriteArray(arr, [](auto const& v) { return v; });
+  stream_->emplace_back('[');
+  auto const& vec = arr->GetArray();
+  for (std::size_t i = 0; i < vec.size(); ++i) {
+    if (i != 0) {
+      stream_->emplace_back(',');
+    }
+    this->Save(vec[i]);
+  }
+  stream_->emplace_back(']');
 }
-void JsonWriter::Visit(F32Array const* arr) {
-  this->WriteArray(arr, [](float v) { return Json{v}; });
-}
+
 namespace {
-auto to_i64 = [](auto v) {
-  return Json{static_cast<int64_t>(v)};
-};
+// Write the numbers as type T, without creating a `Json` object for each of them.
+template <typename T, typename TypedArray>
+void WriteNumbers(TypedArray const* arr, std::vector<char>* stream) {
+  std::array<char, 4096> buffer;
+  auto const end = buffer.data() + buffer.size();
+  auto ptr = buffer.data();
+  *ptr++ = '[';
+  auto const& vec = arr->GetArray();
+  for (std::size_t i = 0; i < vec.size(); ++i) {
+    // Leave space for the separator and the closing bracket.
+    if (static_cast<std::size_t>(end - ptr) < NumericLimits<T>::kToCharsSize + 2) {
+      stream->insert(stream->end(), buffer.data(), ptr);
+      ptr = buffer.data();
+    }
+    if (i != 0) {
+      *ptr++ = ',';
+    }
+    auto ret = to_chars(ptr, end, static_cast<T>(vec[i]));
+    CHECK(ret.ec == std::errc());
+    ptr = ret.ptr;
+  }
+  *ptr++ = ']';
+  stream->insert(stream->end(), buffer.data(), ptr);
+}
 
 void CheckU64Range(U64Array const* arr) {
   auto const& array = arr->GetArray();
@@ -49,16 +76,17 @@ void CheckU64Range(U64Array const* arr) {
 }
 }  // anonymous namespace
 
-void JsonWriter::Visit(I8Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(U8Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(I16Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(U16Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(I32Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(U32Array const* arr) { this->WriteArray(arr, to_i64); }
-void JsonWriter::Visit(I64Array const* arr) { this->WriteArray(arr, to_i64); }
+void JsonWriter::Visit(F32Array const* arr) { WriteNumbers<float>(arr, stream_); }
+void JsonWriter::Visit(I8Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(U8Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(I16Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(U16Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(I32Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(U32Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
+void JsonWriter::Visit(I64Array const* arr) { WriteNumbers<std::int64_t>(arr, stream_); }
 void JsonWriter::Visit(U64Array const* arr) {
   CheckU64Range(arr);
-  this->WriteArray(arr, to_i64);
+  WriteNumbers<std::int64_t>(arr, stream_);
 }
 
 void JsonWriter::Visit(JsonObject const* obj) {

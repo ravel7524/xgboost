@@ -804,6 +804,49 @@ TEST(Json, Dump) {
   }
 }
 
+TEST(Json, DumpTypedArray) {
+  auto dump = [](auto array, auto const& values) {
+    using T = typename decltype(array)::value_type;
+    for (auto v : values) {
+      array.GetArray().push_back(static_cast<T>(v));
+    }
+    return Json::Dump(Json{std::move(array)});
+  };
+  auto limits = [&](auto array) {
+    using L = std::numeric_limits<typename decltype(array)::value_type>;
+    return dump(std::move(array), std::vector{L::min(), L::max()});
+  };
+  ASSERT_EQ(limits(I8Array{}), "[-128,127]");
+  ASSERT_EQ(limits(U8Array{}), "[0,255]");
+  ASSERT_EQ(limits(I16Array{}), "[-32768,32767]");
+  ASSERT_EQ(limits(U16Array{}), "[0,65535]");
+  ASSERT_EQ(limits(I32Array{}), "[-2147483648,2147483647]");
+  ASSERT_EQ(limits(U32Array{}), "[0,4294967295]");
+  ASSERT_EQ(limits(I64Array{}), "[-9223372036854775808,9223372036854775807]");
+  // Values greater than the maximum of int64 are not supported.
+  auto constexpr kMax = std::numeric_limits<std::int64_t>::max();
+  ASSERT_EQ(dump(U64Array{}, std::vector{kMax}), "[9223372036854775807]");
+  ASSERT_THROW(limits(U64Array{}), dmlc::Error);
+
+  auto constexpr kInf = std::numeric_limits<float>::infinity();
+  auto constexpr kNaN = std::numeric_limits<float>::quiet_NaN();
+  ASSERT_EQ(dump(F32Array{}, std::vector{0.0f, -1.5f, kInf, -kInf, kNaN}),
+            "[0E0,-1.5E0,Infinity,-Infinity,NaN]");
+  ASSERT_EQ(dump(F32Array{}, std::vector<float>{}), "[]");
+
+  // Large arrays are written in blocks, use the longest numbers.
+  auto check_large = [&](auto array, auto value, std::string const& expected) {
+    std::size_t constexpr kSize = 2048;
+    std::string str = "[" + expected;
+    for (std::size_t i = 1; i < kSize; ++i) {
+      str += "," + expected;
+    }
+    ASSERT_EQ(dump(std::move(array), std::vector(kSize, value)), str + "]");
+  };
+  check_large(I64Array{}, std::numeric_limits<std::int64_t>::min(), "-9223372036854775808");
+  check_large(F32Array{}, -1.17549435E-38f, "-1.1754944E-38");
+}
+
 TEST(Json, NonNullTerminated) {
   // garbage at the end, not terminated by \0
   std::vector<char> str{'{', '"', 'a', '"', ':', '"', 'b', '"', '}', 'c', 'c'};
